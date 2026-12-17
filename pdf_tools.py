@@ -7,6 +7,8 @@
   python3 pdf_tools.py split          # 학과안내.pdf 를 목차 기준으로 나눌 쪽 범위만 보여 준다 (미리보기)
   python3 pdf_tools.py split --run    # 보여 준 범위대로 output/학과안내/ 에 장마다 저장한다
   python3 pdf_tools.py table          # 문서/장학금_공고.pdf 의 표를 output/장학금_자격.xlsx 로 옮긴다
+  python3 pdf_tools.py share          # 공유용 PDF 미리보기: 쪽 번호·'사본' 표시 위치와 겹침만 검사
+  python3 pdf_tools.py share --run    # 수료증_전체.pdf 로 쪽 번호 PDF, '사본' 표시 PDF 두 개를 따로 만든다
 
 규칙
   - 원본(Word 수료증, 학과안내.pdf)은 읽기만 하고 바꾸지 않는다.
@@ -37,6 +39,9 @@ CERT_MERGED = BASE_DIR / "output" / "수료증_전체.pdf"
 
 GUIDE = BASE_DIR / "학과안내.pdf"
 GUIDE_OUT = BASE_DIR / "output" / "학과안내"
+
+SHARE_NUMBER = BASE_DIR / "output" / "수료증_전체_쪽번호.pdf"
+SHARE_COPY = BASE_DIR / "output" / "수료증_전체_사본.pdf"
 
 TABLE_SRC = BASE_DIR / "문서" / "장학금_공고.pdf"
 TABLE_OUT = BASE_DIR / "output" / "장학금_자격.xlsx"
@@ -654,6 +659,71 @@ def extract_table():
           f"{len(rows) - len(missing)}/{len(rows)}행 일치" + (f", 안 맞는 행 {missing}" if missing else ""))
 
 
+# ══ 공유용 PDF (쪽 번호, '사본' 표시) ═══════════════════
+def share_pdfs(run: bool):
+    """합친 수료증 PDF 로 공유용 새 파일 두 개를 만든다. 원본은 읽기만 한다.
+
+    - 쪽 번호: 아래 가운데 '1 / 50' 형식. 이름·내용과 겹치면 만들지 않는다.
+    - '사본' 표시: 연한 회색, 45도, 내용 한가운데에 겹치게. 곱하기로 섞어 그려서
+      겹친 글자도 검은색 그대로 읽힌다. 쪽 밖으로 나가면 만들지 않는다.
+    """
+    import hashlib
+    if not CERT_MERGED.exists():
+        raise SystemExit(f"합친 수료증이 없습니다: {CERT_MERGED.relative_to(BASE_DIR)}  (먼저 python3 pdf_tools.py merge)")
+    md5 = lambda path: hashlib.md5(path.read_bytes()).hexdigest()
+    before = md5(CERT_MERGED)
+    src = pdf_info(CERT_MERGED)
+    print(f"원본: {CERT_MERGED.relative_to(BASE_DIR)} ({src['pages']}쪽) — 읽기만 하고 바꾸지 않음")
+
+    jobs = [("number", SHARE_NUMBER, "쪽 번호", f"아래 가운데, '1 / {src['pages']}' 형식, 진한 회색 10pt"),
+            ("watermark", SHARE_COPY, "'사본' 표시", "연한 회색 글자, 45도, 내용 한가운데에 겹치게 (겹친 글자는 그대로 검게 보임)")]
+    problems = 0
+    for mode, out, label, how in jobs:
+        plan = json.loads(helper("stamp", CERT_MERGED, "-", mode))["pages"]
+        # 쪽 번호는 내용과 겹치면 안 되고, '사본' 표시는 일부러 겹치되 쪽 밖으로 나가면 안 된다
+        bad = [p["page"] for p in plan if not p["inside"] or (mode == "number" and p["overlaps"])]
+        problems += len(bad)
+        sizes = sorted({int(p["size"]) for p in plan})
+        print(f"\n[{label}] → {out.relative_to(BASE_DIR)}" + (" (기존 파일은 새로 덮어씀)" if out.exists() else ""))
+        print(f"  {how}" + (f", 글자 크기 {sizes[0]}pt" if mode == "watermark" and len(sizes) == 1 else ""))
+        p1 = plan[0]
+        print(f"  1쪽: 표시 범위 아래에서 {p1['area'][1]:.0f}~{p1['area'][1] + p1['area'][3]:.0f}pt, "
+              f"내용 맨 아래 {p1['content_bottom']:.0f}pt")
+        if mode == "number":
+            print(f"  검사: 이름·내용과 겹치거나 쪽 밖으로 나가는 쪽 {len(bad)}개" + (f" → {bad}" if bad else ""))
+        else:
+            hit = sum(1 for p in plan if p["overlaps"])
+            print(f"  검사: 내용과 겹치는 쪽 {hit}/{len(plan)}개 (의도한 배치), 쪽 밖으로 나가는 쪽 {len(bad)}개"
+                  + (f" → {bad}" if bad else ""))
+
+    if not run:
+        print("\n미리보기라서 파일을 만들거나 바꾸지 않았습니다.")
+        print("실제로 만들려면: python3 pdf_tools.py share --run")
+        return
+    if problems:
+        raise SystemExit("\n문제가 있는 쪽이 있어 만들지 않았습니다. 위치나 크기를 먼저 정해 주세요.")
+
+    for mode, out, _, _ in jobs:
+        helper("stamp", CERT_MERGED, out, mode)
+
+    # ── 확인 ──
+    names = lambda info: [m.group(1) if (m := re.search(r"성명:\s*(\S+)", nfc(t))) else "?" for t in info["text"]]
+    numbered, copied = pdf_info(SHARE_NUMBER), pdf_info(SHARE_COPY)
+    n = src["pages"]
+    print(f"\n저장: {SHARE_NUMBER.relative_to(BASE_DIR)}, {SHARE_COPY.relative_to(BASE_DIR)}")
+    print(f"확인 1) 쪽 수: 원본 {n} / 쪽 번호 {numbered['pages']} / 사본 {copied['pages']} → "
+          f"{'같음' if numbered['pages'] == copied['pages'] == n else '다름!'}")
+    same = names(numbered) == names(src) == names(copied)
+    print(f"확인 2) 쪽마다 이름이 원본과 같은 순서로 그대로 있음 (글자 정보 유지) → {'맞음' if same else '안 맞음!'}")
+    wrong_no = [i for i, t in enumerate(numbered["text"], 1) if not re.search(rf"(?<!\d){i}\s*/\s*{n}(?!\d)", t)]
+    print(f"확인 3) 쪽 번호가 '1 / {n}' ~ '{n} / {n}' 로 맞게 들어감 → "
+          f"{'맞음' if not wrong_no else f'안 맞는 쪽 {wrong_no}'}")
+    no_mark = [i for i, t in enumerate(copied["text"], 1) if "사본" not in re.sub(r"\s+", "", nfc(t))]
+    print(f"확인 4) 모든 쪽에 '사본' 표시 → {'맞음' if not no_mark else f'빠진 쪽 {no_mark}'}")
+    print(f"확인 5) 원본 파일이 그대로임 → {'맞음' if md5(CERT_MERGED) == before else '바뀜!'}")
+    print(f"\n첫 쪽을 눈으로 확인하려면: open {SHARE_COPY.relative_to(BASE_DIR)}")
+
+
 def main():
     command = sys.argv[1] if len(sys.argv) > 1 else ""
     if command == "merge":
@@ -662,6 +732,8 @@ def main():
         split_guide(run="--run" in sys.argv[2:])
     elif command == "table":
         extract_table()
+    elif command == "share":
+        share_pdfs(run="--run" in sys.argv[2:])
     else:
         print(__doc__)
 
