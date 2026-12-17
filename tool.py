@@ -7,8 +7,11 @@
   1. 신청서 취합       → merge.py            (미리보기: merge.py --preview)
   2. 수료증 만들기     → make_docs.py        (미리보기: make_docs.py --preview)
   3. 수료증 PDF 합치기 → pdf_tools.py merge  (미리보기: pdf_tools.py merge --preview)
+  4. 중복 파일 찾기    → find_duplicates.py  (검사할 폴더를 물은 뒤 미리보기, 실행: --run)
+  5. 공유용 PDF 만들기 → pdf_tools.py share  (미리보기: pdf_tools.py share, 실행: --run)
 """
 
+import re
 import shutil
 import subprocess
 import sys
@@ -22,6 +25,8 @@ ROSTER = BASE_DIR / "참가자명단.xlsx"
 TEMPLATE = BASE_DIR / "templates" / "수료증_템플릿.docx"
 CERT_DIR = BASE_DIR / "output" / "수료증"
 CERT_MERGED = BASE_DIR / "output" / "수료증_전체.pdf"
+DUP_DEFAULT = BASE_DIR / "내자료"
+SHARE_FILES = [BASE_DIR / "output" / "수료증_전체_쪽번호.pdf", BASE_DIR / "output" / "수료증_전체_사본.pdf"]
 
 YES = {"y", "yes", "예", "네", "응", "ㅇ", "ㅛ"}   # ㅛ: 한글 자판 상태에서 y 를 누른 경우
 LINE = "═" * 56
@@ -96,6 +101,52 @@ def status_pdf():
     return text
 
 
+def check_share():
+    if not CERT_MERGED.exists():
+        return "합친 수료증 PDF가 아직 없습니다. 먼저 3번(수료증 PDF 합치기)을 실행해 주세요."
+    if not shutil.which("swift"):
+        return "PDF 처리에 macOS 기본 도구(swift)가 필요한데 찾지 못했습니다. Mac에서 실행해 주세요."
+    return None
+
+
+def status_share():
+    if not CERT_MERGED.exists():
+        return "합친 PDF 없음 → 먼저 3번"
+    made = [p for p in SHARE_FILES if p.exists()]
+    if not made:
+        return "합친 PDF 있음, 공유용은 아직 없음"
+    text = f"공유용 {len(made)}개 있음 ({when(min(made, key=lambda p: p.stat().st_mtime))} 만듦)"
+    if CERT_MERGED.stat().st_mtime > min(p.stat().st_mtime for p in made):
+        text += "  ※ 합친 PDF가 공유용보다 나중에 바뀜 → 다시 만들면 최신으로 바뀝니다"
+    return text
+
+
+def status_dupes():
+    if not DUP_DEFAULT.is_dir():
+        return f"기본 폴더 {DUP_DEFAULT.name}/ 없음 → 고른 뒤 검사할 폴더를 직접 입력"
+    n = sum(1 for p in DUP_DEFAULT.rglob("*")
+            if p.is_file() and not any(part.startswith(".") for part in p.relative_to(DUP_DEFAULT).parts))
+    return f"고른 뒤 검사할 폴더를 입력 (그냥 Enter: {DUP_DEFAULT.name}/, 파일 {n}개)"
+
+
+def ask_folder():
+    """중복 파일 찾기에서 검사할 폴더를 묻는다. 잘못 입력하면 None."""
+    print(f"검사할 폴더를 입력하세요. 그냥 Enter 를 누르면 {DUP_DEFAULT.name}/ 를 검사합니다.")
+    print("(Finder 에서 폴더를 이 창으로 끌어다 놓아도 됩니다)")
+    raw = nfc(input("폴더 > ")).strip()
+    if not raw:
+        folder = DUP_DEFAULT
+    else:
+        raw = re.sub(r"\\(.)", r"\1", raw.strip("'\""))  # 끌어다 놓을 때 붙는 따옴표와 \ 를 뗀다
+        folder = Path(raw).expanduser()
+        if not folder.is_absolute():
+            folder = BASE_DIR / folder
+    if not folder.is_dir():
+        print(f"폴더를 찾을 수 없습니다: {folder}")
+        return None
+    return [str(folder)]
+
+
 FEATURES = {
     "1": {
         "title": "신청서 취합",
@@ -118,6 +169,21 @@ FEATURES = {
         "script": "pdf_tools.py", "preview": ["merge", "--preview"], "run": ["merge"],
         "check": check_pdf, "status": status_pdf,
     },
+    "4": {
+        "title": "중복 파일 찾기",
+        "what": "폴더 안에서 이름이 달라도 내용이 같은 파일을 찾아 묶어 보여 줍니다. 파일은 지우지 않습니다.",
+        "makes": "output/중복목록.csv (묶음 번호, 파일 경로, 파일 크기)",
+        "script": "find_duplicates.py", "preview": [], "run": ["--run"],
+        "check": lambda: None, "status": status_dupes, "ask": ask_folder,
+    },
+    "5": {
+        "title": "공유용 PDF 만들기",
+        "what": "합친 수료증 PDF로 외부에 보여 줄 새 파일 두 개를 만듭니다. 원본은 그대로 둡니다.",
+        "makes": "output/수료증_전체_쪽번호.pdf (아래 가운데 '1 / 50'), "
+                 "output/수료증_전체_사본.pdf (연한 회색 '사본', 비스듬히)",
+        "script": "pdf_tools.py", "preview": ["share"], "run": ["share", "--run"],
+        "check": check_share, "status": status_share,
+    },
 }
 
 
@@ -137,7 +203,8 @@ def show_menu():
     print(LINE)
     print("행사 신청서를 모아 참가자 명단을 만들고, 그 명단으로 수료증을 한꺼번에 만든 뒤")
     print("인쇄하기 좋게 PDF 하나로 합칩니다.")
-    print("처음이라면 1번 → 2번 → 3번 순서로 실행하세요.")
+    print("처음이라면 1번 → 2번 → 3번 순서로 실행하세요. 외부에 보여 줄 PDF가 필요하면 이어서 5번.")
+    print("4번(중복 파일 찾기)은 따로 쓰는 기능입니다.")
     print("어느 기능이든 먼저 '미리보기'를 보여 주고, y 를 입력해야 실제로 파일을 만듭니다.")
     print("원본 신청서와 템플릿은 바뀌지 않습니다.")
     print()
@@ -165,8 +232,15 @@ def run_feature(f):
         pause()
         return
 
+    extra = []
+    if f.get("ask"):  # 실행 전에 더 물어볼 것 (예: 검사할 폴더)
+        extra = f["ask"]()
+        if extra is None:
+            pause()
+            return
+
     print("── 미리보기 (아직 아무 파일도 만들거나 바꾸지 않습니다) ──\n")
-    if not run_script(f, f["preview"]):
+    if not run_script(f, f["preview"] + extra):
         print("\n미리보기 중 오류가 나서 멈췄습니다. 위 메시지를 확인해 주세요. 파일은 바뀌지 않았습니다.")
         pause()
         return
@@ -180,7 +254,7 @@ def run_feature(f):
         return
 
     print("\n── 실행 ──\n")
-    if run_script(f, f["run"]):
+    if run_script(f, f["run"] + extra):
         print(f"\n'{f['title']}'을(를) 마쳤습니다.")
     else:
         print(f"\n실행 중 오류가 났습니다. 위 메시지를 확인해 주세요.")
