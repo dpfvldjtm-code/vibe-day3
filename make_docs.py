@@ -1,6 +1,7 @@
 """참가자명단.xlsx 와 Word 템플릿으로 사람마다 수료증을 만드는 스크립트.
 
 사용법
+  python3 make_docs.py --preview  # 미리보기만: 만들 내용과 번호 계획을 보여 준다 (파일을 만들거나 바꾸지 않음)
   python3 make_docs.py --sample   # 샘플 3명만 output/수료증_샘플/ 에 만든다 (발급대장은 쓰지 않음)
   python3 make_docs.py            # 전체를 output/수료증/ 에 만들고 발급대장을 남긴다
 
@@ -140,13 +141,17 @@ def fill_xml(xml: str, values: dict) -> str:
     return PLACEHOLDER.sub(replace, xml)
 
 
-def docx_text(path: Path) -> list:
-    """docx의 문단별 글자 (확인용)."""
-    with zipfile.ZipFile(path) as z:
-        xml = z.read("word/document.xml").decode("utf-8")
+def xml_lines(xml: str) -> list:
+    """document.xml 의 문단별 글자 (빈 문단 제외)."""
     paras = re.findall(r"<w:p[ >].*?</w:p>", xml, re.S)
     lines = ["".join(re.findall(r"<w:t(?: [^>]*)?>([^<]*)</w:t>", p)) for p in paras]
     return [l for l in lines if l.strip()]
+
+
+def docx_text(path: Path) -> list:
+    """docx의 문단별 글자 (확인용)."""
+    with zipfile.ZipFile(path) as z:
+        return xml_lines(z.read("word/document.xml").decode("utf-8"))
 
 
 def make_doc(template: zipfile.ZipFile, values: dict, out_path: Path):
@@ -180,12 +185,62 @@ def pick_samples(people):
     return sorted(picks)
 
 
+def show_preview(people, filenames, numbers, is_new, ledger):
+    """파일을 쓰지 않고, 실제로 만들 때 무엇이 생기고 바뀌는지 보여 준다."""
+    with zipfile.ZipFile(TEMPLATE) as template:
+        body = template.read("word/document.xml").decode("utf-8")
+    keys = set(PLACEHOLDER.findall(body))
+    print(f"명단: {ROSTER.name} {len(people)}명")
+    print(f"템플릿: {TEMPLATE.relative_to(BASE_DIR)}  (자리 표시: {', '.join('{{' + k + '}}' for k in sorted(keys))})")
+    unknown = keys - set(people[0]) - set(FIXED_VALUES) - {"발급번호"}
+    if unknown:
+        print(f"  [주의] 명단에도 FIXED_VALUES 에도 없는 자리 표시: {sorted(unknown)}")
+    print("고정 값: " + ", ".join(f"{k}={v}" for k, v in FIXED_VALUES.items()))
+
+    print("\n[수료증 내용 미리보기] 까다로운 경우를 포함한 3명")
+    for i in pick_samples(people):
+        values = {k: ("" if v is None else v) for k, v in people[i].items()}
+        values.update(FIXED_VALUES)
+        values["발급번호"] = numbers[i]
+        print(f"■ {filenames[i]}")
+        for line in xml_lines(fill_xml(body, values)):
+            print(f"    {line}")
+
+    no_name = [i + 2 for i, p in enumerate(people) if p.get("이름") in (None, "", MISSING)]
+    new = sorted((i for i in range(len(people)) if is_new[i] and i + 2 not in no_name), key=lambda i: numbers[i])
+    print(f"\n[발급번호] 대장에 있는 사람 {len(people) - len(new) - len(no_name)}명은 번호 그대로, "
+          f"새로 발급 {len(new)}명")
+    for i in new[:10]:
+        print(f"  {numbers[i]}  {nfc(people[i]['이름'])}  {people[i]['학과']}")
+    if len(new) > 10:
+        print(f"  ... 외 {len(new) - 10}명 (마지막 {numbers[new[-1]]})")
+
+    existing = {nfc(p.name) for p in OUT_DIR.glob("*.docx")} if OUT_DIR.exists() else set()
+    planned = {nfc(filenames[i]) for i in range(len(people)) if i + 2 not in no_name}
+    print(f"\n[실행하면]")
+    print(f"  {OUT_DIR.relative_to(BASE_DIR)}/ 에 수료증 {len(planned)}개를 만듭니다"
+          + (f" (같은 이름의 기존 파일 {len(planned & existing)}개는 새로 덮어씀)" if planned & existing else ""))
+    print(f"  {LEDGER.name}: 기존 {len(ledger)}건 + 새로 {len(new)}건 = {len(ledger) + len(new)}건")
+    if no_name:
+        print(f"  이름이 없어 건너뛸 명단 행: {no_name}")
+    stale = sorted(existing - planned)
+    if stale:
+        print(f"  이번 명단에 없는 기존 문서 (지우지 않음): {', '.join(stale)}")
+    dup = len(numbers) - len(set(numbers.values()))
+    print(f"검사: 겹치는 발급번호 {dup}개")
+    print("\n미리보기라서 파일을 만들거나 바꾸지 않았습니다.")
+    print("실제로 만들려면: python3 make_docs.py")
+
+
 def main():
     sample = "--sample" in sys.argv[1:]
     people = load_roster()
     filenames = plan_filenames(people)
     ledger = load_ledger()
     numbers, is_new = assign_numbers(people, ledger)
+    if "--preview" in sys.argv[1:]:
+        show_preview(people, filenames, numbers, is_new, ledger)
+        return
 
     targets = list(range(len(people)))
     out_dir = OUT_DIR
