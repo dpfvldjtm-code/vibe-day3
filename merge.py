@@ -1,7 +1,8 @@
 """신청서/ 폴더의 엑셀 파일을 하나로 합쳐 참가자명단.xlsx를 만드는 스크립트.
 
 사용법
-  python3 merge.py
+  python3 merge.py             # 참가자명단.xlsx 와 참가자명단_공유용.xlsx 를 만든다
+  python3 merge.py --preview   # 미리보기만 (파일을 만들거나 바꾸지 않음)
 
 규칙
   - 열은 이름, 학과, 학년, 연락처, 신청일 순서로 맞춘다.
@@ -18,6 +19,12 @@
   - 단, 사람이 확인하고 고치기로 정한 학과명은 DEPT_FIX 표대로 고친다.
   - 원본 파일은 읽기만 하고 바꾸지 않는다.
 
+공유용 파일 (참가자명단_공유용.xlsx)
+  - 이름은 가운데 글자를 가린다: 오*연 (2자는 김*, 4자 이상은 첫·끝 글자만 남김: 남****늘)
+  - 연락처는 가운데 4자리를 가린다: 010-****-5678
+  - '원본파일' 열과 '지운 행'·'미기재 목록' 시트는 넣지 않는다.
+  - '참가자명단'(가림)과 '학과별 인원'(차트 포함) 시트만 넣는다.
+
 서식
   - 머리글은 굵게, 남색 배경에 흰 글자. 열 너비는 내용에 맞춤. 첫 행 고정.
   - '학과별 인원' 시트에 학과별 인원 표와 가로 막대 차트를 넣는다.
@@ -26,6 +33,7 @@ openpyxl 같은 추가 설치 없이 Python 기본 기능만으로 엑셀을 읽
 """
 
 import re
+import sys
 import unicodedata
 from difflib import SequenceMatcher
 from itertools import combinations
@@ -37,6 +45,7 @@ from xml.sax.saxutils import escape
 BASE_DIR = Path(__file__).resolve().parent
 SOURCE_DIR = BASE_DIR / "신청서"
 OUTPUT_FILE = BASE_DIR / "참가자명단.xlsx"
+SHARE_FILE = BASE_DIR / "참가자명단_공유용.xlsx"   # 개인정보를 가린 공유용
 
 COLUMNS = ["이름", "학과", "학년", "연락처", "신청일"]
 SAME_COLUMN = {"전화번호": "연락처"}  # 같은 뜻의 열 이름 → 통일할 이름
@@ -379,7 +388,28 @@ def similar_dept_groups(names):
     return [g for g in groups.values() if len(g) > 1]
 
 
+def mask_name(name):
+    """가운데 글자를 가린다. 2자: 김*, 3자: 오*연, 4자 이상: 첫·끝 글자만 남김 (남****늘)."""
+    if not isinstance(name, str) or name == MISSING or len(name) < 2:
+        return name
+    if len(name) == 2:
+        return name[0] + "*"
+    return name[0] + "*" * (len(name) - 2) + name[-1]
+
+
+def mask_phone(phone):
+    """가운데 자리를 가린다. 010-1234-5678 → 010-****-5678."""
+    if not isinstance(phone, str) or phone == MISSING:
+        return phone
+    parts = phone.split("-")
+    if len(parts) == 3:
+        return f"{parts[0]}-{'*' * len(parts[1])}-{parts[2]}"
+    digits = re.sub(r"\D", "", phone)  # 형식을 알 수 없는 번호: 끝 4자리만 남김
+    return "*" * max(len(digits) - 4, 0) + digits[-4:]
+
+
 def main():
+    preview = "--preview" in sys.argv[1:]
     files = sorted(SOURCE_DIR.glob("*.xlsx"), key=lambda p: unicodedata.normalize("NFC", p.name))
     files = [p for p in files if not p.name.startswith(("~$", "."))]  # 엑셀 임시 파일 제외
     if not files:
@@ -474,19 +504,35 @@ def main():
     # 학과별 인원: 많은 순 (같으면 학과 이름 순)
     by_dept = sorted(dept_count.items(), key=lambda kv: (-kv[1], kv[0]))
 
-    write_xlsx(OUTPUT_FILE, [
-        {"name": "참가자명단", "header": COLUMNS + ["원본파일"], "rows": kept, "freeze": True,
-         "text_cols": [COLUMNS.index("연락처")]},
-        {"name": "지운 행", "header": ["원본파일", "행", *COLUMNS, "지운 이유"],
-         "rows": removed, "freeze": True, "text_cols": [2 + COLUMNS.index("연락처")]},
-        {"name": "미기재 목록", "header": ["이름", "연락처", "빈 항목", "원본파일", "행"],
-         "rows": missing_list, "freeze": True, "text_cols": [1]},
-        {"name": "학과별 인원", "header": ["학과", "인원"],
-         "rows": [[d, c] for d, c in by_dept], "total": ["합계", len(kept)], "freeze": True,
-         "chart": {"title": "학과별 참가 인원 (명)", "series": "인원",
-                   "categories": [d for d, _ in by_dept], "values": [c for _, c in by_dept],
-                   "anchor": (3, 0, 12, 22)}},
-    ])
+    dept_sheet = {
+        "name": "학과별 인원", "header": ["학과", "인원"],
+        "rows": [[d, c] for d, c in by_dept], "total": ["합계", len(kept)], "freeze": True,
+        "chart": {"title": "학과별 참가 인원 (명)", "series": "인원",
+                  "categories": [d for d, _ in by_dept], "values": [c for _, c in by_dept],
+                  "anchor": (3, 0, 12, 22)}}
+
+    # 공유용: 이름·연락처 가리기, 원본파일 열 빼기
+    phone_col = COLUMNS.index("연락처")
+    share_rows = [[mask_name(r[0]), r[1], r[2], mask_phone(r[3]), r[4]] for r in kept]
+    leaks = [(orig[0], orig[3]) for orig, shared in zip(kept, share_rows)
+             if (shared[0] == orig[0] and orig[0] != MISSING)
+             or (shared[3] == orig[3] and orig[3] != MISSING)]
+
+    if not preview:
+        write_xlsx(OUTPUT_FILE, [
+            {"name": "참가자명단", "header": COLUMNS + ["원본파일"], "rows": kept, "freeze": True,
+             "text_cols": [phone_col]},
+            {"name": "지운 행", "header": ["원본파일", "행", *COLUMNS, "지운 이유"],
+             "rows": removed, "freeze": True, "text_cols": [2 + phone_col]},
+            {"name": "미기재 목록", "header": ["이름", "연락처", "빈 항목", "원본파일", "행"],
+             "rows": missing_list, "freeze": True, "text_cols": [1]},
+            dept_sheet,
+        ])
+        write_xlsx(SHARE_FILE, [
+            {"name": "참가자명단", "header": COLUMNS, "rows": share_rows, "freeze": True,
+             "text_cols": [phone_col]},
+            dept_sheet,
+        ])
 
     # ── 결과 보고 ──
     print(f"합친 파일: {len(files)}개 ({SOURCE_DIR.name}/)")
@@ -527,8 +573,25 @@ def main():
     print(f"최종 인원:     {len(kept)}명")
     ok = total_rows == len(kept) + dup_rows + blank_rows
     print(f"검증: {total_rows} = {len(kept)} + {dup_rows} + {blank_rows}  → {'맞음' if ok else '안 맞음!'}")
+
     print()
-    print(f"저장: {OUTPUT_FILE.name} (시트: 참가자명단, 지운 행, 미기재 목록, 학과별 인원+차트)")
+    print(f"━━ 공유용 명단 ({SHARE_FILE.name}) ━━")
+    if preview:
+        for orig, shared in zip(kept, share_rows):
+            print(f"  {orig[0]:<6} → {shared[0]:<6}  {orig[3]} → {shared[3]}  "
+                  f"| {shared[1]}, {shared[2]}, {shared[4]}")
+    print(f"  들어가는 것: '참가자명단' 시트 {len(share_rows)}명 (열: {', '.join(COLUMNS)}), "
+          f"'학과별 인원' 시트+차트")
+    print("  빼는 것: '원본파일' 열, '지운 행'·'미기재 목록' 시트")
+    print(f"  검사: 가리지 않은 이름·연락처 {len(leaks)}개" + ("" if not leaks else f" → {leaks}"))
+
+    print()
+    if preview:
+        print("미리보기라서 파일을 만들거나 바꾸지 않았습니다.")
+        print("실제로 만들려면: python3 merge.py")
+    else:
+        print(f"저장: {OUTPUT_FILE.name} (시트: 참가자명단, 지운 행, 미기재 목록, 학과별 인원+차트)")
+        print(f"저장: {SHARE_FILE.name} (시트: 참가자명단(가림), 학과별 인원+차트)")
 
 
 if __name__ == "__main__":
