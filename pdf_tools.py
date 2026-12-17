@@ -664,7 +664,7 @@ def share_pdfs(run: bool):
     """합친 수료증 PDF 로 공유용 새 파일 두 개를 만든다. 원본은 읽기만 한다.
 
     - 쪽 번호: 아래 가운데 '1 / 50' 형식. 이름·내용과 겹치면 만들지 않는다.
-    - '사본' 표시: 연한 회색, 45도, 내용 한가운데에 겹치게. 곱하기로 섞어 그려서
+    - '사본' 표시: 연한 회색, 45도, 쪽 한가운데(본문)에 겹치게. 곱하기로 섞어 그려서
       겹친 글자도 검은색 그대로 읽힌다. 쪽 밖으로 나가면 만들지 않는다.
     """
     import hashlib
@@ -676,7 +676,7 @@ def share_pdfs(run: bool):
     print(f"원본: {CERT_MERGED.relative_to(BASE_DIR)} ({src['pages']}쪽) — 읽기만 하고 바꾸지 않음")
 
     jobs = [("number", SHARE_NUMBER, "쪽 번호", f"아래 가운데, '1 / {src['pages']}' 형식, 진한 회색 10pt"),
-            ("watermark", SHARE_COPY, "'사본' 표시", "연한 회색 글자, 45도, 내용 한가운데에 겹치게 (겹친 글자는 그대로 검게 보임)")]
+            ("watermark", SHARE_COPY, "'사본' 표시", "연한 회색 글자, 45도, 쪽 한가운데(본문)에 겹치게 (겹친 글자는 그대로 검게 보임)")]
     problems = 0
     for mode, out, label, how in jobs:
         plan = json.loads(helper("stamp", CERT_MERGED, "-", mode))["pages"]

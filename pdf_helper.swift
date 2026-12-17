@@ -6,7 +6,7 @@
 //   swift pdf_helper.swift info <입력.pdf>                     쪽 수, 목차(책갈피), 쪽마다 앞부분 글자 (JSON)
 //   swift pdf_helper.swift extract <입력.pdf> <출력.pdf> <시작쪽> <끝쪽>   쪽 범위 잘라 저장 (1부터 셈)
 //   swift pdf_helper.swift stamp <입력.pdf> <출력.pdf 또는 -> <number|watermark>
-//       쪽 번호('1 / 10', 아래 가운데) 또는 '사본' 표시(연한 회색, 45도, 내용 가운데에 겹치게)를 넣은 새 PDF.
+//       쪽 번호('1 / 10', 아래 가운데) 또는 '사본' 표시(연한 회색, 45도, 쪽 한가운데에 겹치게)를 넣은 새 PDF.
 //       출력을 - 로 주면 파일을 쓰지 않고 위치와 겹침만 검사한다. 결과는 JSON.
 
 import AppKit
@@ -183,11 +183,10 @@ func makeMark(_ text: String, font name: String, size: CGFloat, gray: CGFloat, a
 let NUMBER_FROM_BOTTOM: CGFloat = 28   // 쪽 번호 가운데의 높이 (아래에서)
 let NUMBER_ZONE: CGFloat = 50          // 쪽 번호 자리로 비워 두는 아래쪽 높이
 
-/// '사본' 표시: 내용(글자 줄 전체)의 한가운데에 겹치게, 가로 가운데는 쪽 가운데.
+/// '사본' 표시: 쪽 한가운데(수료증 본문이 놓인 곳)에 겹치게.
 /// 쪽 밖으로 나가지 않는 만큼 크게 (최대 160pt). 곱하기로 섞어 그리므로 겹친 글자도 그대로 읽힌다.
 func watermark(_ box: CGRect, _ lines: [CGRect]) -> Mark {
-    let content = lines.reduce(CGRect.null) { $0.union($1) }
-    let center = CGPoint(x: box.midX, y: content.isNull ? box.midY : content.midY)
+    let center = CGPoint(x: box.midX, y: box.midY)
     let limit = box.insetBy(dx: 36, dy: NUMBER_ZONE)  // 쪽 번호 자리와 좌우 여백은 비워 둔다
     var size: CGFloat = 160
     while size > 40 {
